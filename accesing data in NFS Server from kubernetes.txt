@@ -1,0 +1,205 @@
+###############Accesing data in NFS Server from kubernetes######################
+
+
+Now we will create a NFS Server and will put data in NFS Server and 
+this data will be accessed from kubernetes cluster.
+
+Now we create NFS server:
+
+#install nfs server
+-------------------
+
+root@jenkinsu:~# apt-get update
+root@jenkinsu:~# sudo apt install nfs-kernel-server -y
+
+
+#Create Shared directory and assign permission
+----------------------------------------------
+root@jenkinsu:~# sudo mkdir -p /srv/nfs/kubedata
+root@jenkinsu:~# sudo chown nobody:nogroup /srv/nfs/kubedata
+root@jenkinsu:~# sudo chmod 777 /srv/nfs/kubedata
+
+#Add configuration and start nfs service
+----------------------------------------
+root@jenkinsu:~# sudo vim /etc/exports
+Add:
+/srv/nfs/kubedata 192.168.40.0/24(rw,sync,no_subtree_check,no_root_squash)
+
+
+
+:wq!
+
+Check the connection:
+root@jenkinsu:~# sudo exportfs -rav
+exporting 192.168.40.0/24:/srv/nfs/kubedata
+
+Now restart nfs server and check the status
+root@jenkinsu:~# sudo systemctl restart nfs-kernel-server
+root@jenkinsu:~# sudo systemctl status nfs-kernel-server
+     Loaded: loaded (/usr/lib/systemd/system/nfs-server.service; enabled; prese>
+     Active: active (exited) since Fri 2026-04-17 14:31:08 UTC; 9s ago
+
+
+#install the nfs client package to the all nodes to access files from NFS Server:
+sudo apt-get update
+sudo apt install nfs-common -y
+
+root@k8s-master:~# sudo apt install nfs-common -y
+root@node1u:~# sudo apt install nfs-common -y
+root@node2u:~# sudo apt install nfs-common -y
+
+
+
+Here nfs_pv directory where will pv_nfs.yaml to create PersistentVolume to allocate storage data
+
+root@k8s-master:~# mkdir nfs_pv
+root@k8s-master:~# cd nfs_pv/
+root@k8s-master:~/nfs_pv# vim pv_nfs.yaml
+root@k8s-master:~/nfs_pv# cat pv_nfs.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: nfs-pv
+spec:
+  capacity:
+    storage: 5Gi
+  accessModes:
+    - ReadWriteMany
+  nfs:
+    path: /srv/nfs/kubedata
+    server: 192.168.40.134
+  persistentVolumeReclaimPolicy: Retain
+
+:wq!
+
+This YAML creates a 5Gi NFS PersistentVolume named nfs_pv, shared across 
+multiple Pods (ReadWriteMany), stored on your NFS server at 192.168.40.134:/srv/nfs/kubedata,
+ and set to retain data when released.
+
+apply this pv_nfs.yaml:
+root@k8s-master:~/nfs_pv# kubectl apply -f pv_nfs.yaml
+persistentvolume/nfs-pv created
+
+root@k8s-master:~/nfs_pv# kubectl get pv
+NAME             CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS      CLAIM                   STORAGECLASS   VOLUMEATTRIBUTESCLASS   REASON   AGE
+nfs-pv           5Gi        RWX            Retain           Available                                          <unset>                          110s
+task-pv-volume   2Gi        RWO            Retain           Bound       default/task-pv-claim   manual         <unset>                          7h7m
+
+here,the nfs-pv volume is created and it is in available stage that means no one yet claim it
+
+Now,we will claim nfs-pv volume by creating pvc_nfs.yaml\
+root@k8s-master:~/nfs_pv# vim pvc_nfs.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nfs-pvc
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 5Gi
+
+:wq!
+
+root@k8s-master:~/nfs_pv# kubectl apply -f pvc_nfs.yaml
+persistentvolumeclaim/nfs-pvc created
+root@k8s-master:~/nfs_pv# kubectl get pvc
+NAME            STATUS   VOLUME           CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+nfs-pvc         Bound    nfs-pv           5Gi        RWX                           <unset>                 28s
+task-pv-claim   Bound    task-pv-volume   2Gi        RWO            manual         <unset>                 7h5m
+
+here,Your NFS PVC is now active and connected to the NFS server storage.
+ Any Pod that mounts nfs-pvc will be able to read/write files into /srv/nfs/kubedata on the NFS server, and those files will be visible to all other Pods using the same claim
+
+In case of deployment how this pv work we will see
+root@k8s-master:~/nfs_pv# vim deploy_nfs.yaml
+root@k8s-master:~/nfs_pv# cat deploy_nfs.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+      - name: nginx
+        image: nginx
+        volumeMounts:
+        - mountPath: "/usr/share/nginx/html"
+          name: nfs-storage
+      volumes:
+      - name: nfs-storage
+        persistentVolumeClaim:
+          claimName: nfs-pvc
+root@k8s-master:~/nfs_pv# kubectl apply -f deploy_nfs.yaml
+deployment.apps/nginx-deployment created
+root@k8s-master:~/nfs_pv# kubectl get pods -o wide
+NAME                               READY   STATUS        RESTARTS       AGE     IP              NODE     NOMINATED NODE   READINESS GATES
+nginx-deployment-b56789877-ms288   1/1     Running       0              2m50s   10.244.166.76   node2u   <none>           <none>
+nginx-deployment-b56789877-p4242   1/1     Running       0              2m50s   10.244.166.75   node2u   <none>           <none>
+nginx-pod                          1/1     Terminating   4 (3h2m ago)   3d      10.244.98.30    node1u   <none>           <none>
+
+
+Now create Service:
+root@k8s-master:~/nfs_pv# kubectl expose deployment nginx-deployment --port=8020 target-port=80 --type=NodePort
+service/nginx-deployment exposed
+Error from server (NotFound): deployments.apps "target-port=80" not found
+root@k8s-master:~/nfs_pv# kubectl expose deployment nginx-deployment --port=8020 --target-port=80 --type=NodePort
+Error from server (AlreadyExists): services "nginx-deployment" already exists
+
+delete the existing Service
+root@k8s-master:~/nfs_pv# kubectl delete service nginx-deployment
+service "nginx-deployment" deleted from default namespace
+
+Recreate it
+root@k8s-master:~/nfs_pv# kubectl expose deployment nginx-deployment --port=8020 --target-port=80 --type=NodePort
+service/nginx-deployment exposed
+
+
+root@k8s-master:~/nfs_pv# kubectl get svc,ep
+Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice
+NAME                          TYPE        CLUSTER-IP       EXTERNAL-IP   PORT(S)          AGE
+service/kubernetes            ClusterIP   10.96.0.1        <none>        443/TCP          3d7h
+service/nginx-deployment      NodePort    10.104.127.238   <none>        8020:32747/TCP   70s
+service/nginx123-deploy-svc   NodePort    10.110.207.117   <none>        8090:30001/TCP   23h
+service/nginx2-svc            NodePort    10.111.82.4      <none>        8080:32453/TCP   25h
+service/task-pv-svc           NodePort    10.110.115.146   <none>        8100:30773/TCP   6h59m
+
+NAME                            ENDPOINTS                                                        AGE
+endpoints/kubernetes            192.168.40.131:6443                                              3d7h
+endpoints/nginx-deployment      10.244.166.75:80,10.244.166.76:80                                70s
+endpoints/nginx123-deploy-svc   10.244.166.70:80,10.244.166.71:80,10.244.166.72:80 + 2 more...   23h
+endpoints/nginx2-svc            10.244.166.75:80,10.244.166.76:80                                25h
+endpoints/task-pv-svc           <none>                                                           6h58m
+
+Now Check:
+http://192.168.40.131:32747/
+403 Forbidden
+nginx/1.29.8
+here, there is no index file in the path mentioned
+
+
+Now we go to NFS server and make an index.html to display
+root@jenkinsu:~# cd /srv/nfs/kubedata
+root@jenkinsu:/srv/nfs/kubedata# ll
+total 8
+drwxrwxrwx 2 nobody nogroup 4096 Apr 17 14:06 ./
+drwxr-xr-x 3 root   root    4096 Apr 17 14:06 ../
+root@jenkinsu:/srv/nfs/kubedata# echo "###########Welcome to NFS Server Persistent Volume from 192.168.40.134#########" >index.html
+root@jenkinsu:/srv/nfs/kubedata# ll
+total 12
+drwxrwxrwx 2 nobody nogroup 4096 Apr 17 15:55 ./
+drwxr-xr-x 3 root   root    4096 Apr 17 14:06 ../
+-rw-r--r-- 1 root   root      60 Apr 17 15:55 index.html
+
+http://192.168.40.131:32060/
+http://192.168.40.133:32060/
+###########Welcome to NFS Server Persistent Volum##########

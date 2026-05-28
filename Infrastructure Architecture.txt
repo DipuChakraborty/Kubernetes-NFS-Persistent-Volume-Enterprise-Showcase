@@ -1,0 +1,23 @@
+                                ┌──────────────────────────┐
+                                │      NFS SERVER          │
+                                │ 192.168.40.134           │
+                                │ srvnfskubedata           │
+                                └────────────┬─────────────┘
+                                             │
+                           Shared RWX Storage│
+                                             │
+                    ┌────────────────────────┴────────────────────────┐
+                    │                                                 │
+          ┌─────────▼──────────┐                          ┌───────────▼──────────┐
+          │ Kubernetes Pod 1   │                          │ Kubernetes Pod 2     │
+          │ NGINX Container    │                          │ NGINX Container      │
+          │ Mounted NFS Volume │                          │ Mounted NFS Volume   │
+          └─────────┬──────────┘                          └───────────┬──────────┘
+                    │                                                 │
+                    └─────────────────┬───────────────────────────────┘
+                                      │
+                          PersistentVolumeClaim
+                                      │
+                              PersistentVolume
+                                      │
+                               Kubernetes Cluster
